@@ -8,10 +8,14 @@ services:
       dockerfile: mlflow.dockerfile
     user: mlflow
     volumes:
-      - out:/out
+      - mlflow_new:/out
+      - mlflow_db:/db
     working_dir: /out
-    command: mlflow server --backend-store-uri file:///out/mlruns --host 0.0.0.0 --port 8080 --allowed-hosts proxy-server --cors-allowed-origins https://proxy-server 
-
+    # Backend store on NVMe, artifacts on the 4T HDD. sqlite's random reads make a
+    # 5400rpm disk saturate at ~4KB requests, which pushed runs/search past nginx's
+    # 60s proxy_read_timeout; artifacts are large sequential files and are fine there.
+    command: mlflow server --backend-store-uri sqlite:////db/mlflow.db --artifacts-destination /out/mlartifacts --host 0.0.0.0 --port 8080 --allowed-hosts proxy-server --cors-allowed-origins https://proxy-server
+    restart: always
   reverse-proxy:
     image: reverse-proxy
     container_name: reverse-proxy-instance
@@ -29,6 +33,24 @@ services:
       - ./certs/rootCA.crt:/work/rootCA.crt
       - ./certs/server.crt:/work/server.crt
       - ./certs/server.key:/work/server.key
+    restart: always
 
 volumes:
   out:
+  mlflow_new:
+    # Data lives on the 4T disk (/dev/sda1, fstab UUID 7c2e9de2-60a5-41f3-93bd-8048c00b7ec1),
+    # not on the root SSD. Bind-backed so Docker fails loudly if that disk isn't mounted.
+    name: mlflow_new_data
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /media/otto/WD4T/docker-volumes/mlflow_new
+  mlflow_db:
+    # sqlite backend store on NVMe (/dev/nvme1n1p3, fstab UUID 18098f27-225a-47bd-a7a4-79e34a74bac2).
+    name: mlflow_db_data
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /media/otto/Samsung980Pro1T/docker-volumes/mlflow_db
